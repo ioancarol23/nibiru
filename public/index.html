@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cheia · ticketing anti-fraudă</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+.modal{position:fixed;inset:0;background:#0009;display:grid;place-items:center;z-index:20;padding:16px}
+.modal[hidden]{display:none}
+.modal .card{width:min(480px,100%);max-height:92vh;overflow:auto}
+.banner{background:var(--sun);color:#1a0d08;font-size:14px;padding:8px max(5vw,16px)}
+.tabs2{display:flex;gap:8px;margin-bottom:8px}
+.tabs2 button[aria-pressed=true]{background:var(--coral);border-color:var(--coral);color:#1a0d08}
+.cam{position:relative;background:#0b1417;border-radius:18px;overflow:hidden;aspect-ratio:4/3}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.cam .frame{position:absolute;inset:18%;border:3px solid var(--sun);border-radius:18px;box-shadow:0 0 0 999px #0006}
+.cam .hint{position:absolute;inset:0;display:grid;place-items:center;color:#cfe;text-align:center;padding:20px}
+.cam .hint[hidden]{display:none}
+.big-qr{width:min(340px,100%);margin:0 auto}
+</style>
+</head>
+<body>
+<div class="banner" id="banner">Se conectează la server…</div>
+<header class="hero"><div class="wrap">
+  <span class="tag">Prototip funcțional · date fictive</span>
+  <h1>Cheia: biletul care știe al cui e</h1>
+  <p>Fiecare bilet e semnat de platformă și legat de o identitate verificată și de cheia unui singur telefon. Revânzarea se face doar în platformă, cu CNP-ul cumpărătorului și bani în escrow. La poartă, camera scanează un QR care se rotește la 10 secunde.</p>
+</div>
+<nav class="rail" aria-label="Secțiuni"><div class="wrap" id="tabs">
+  <a href="#cont">1. Cont</a><a href="#bilete">2. Cumpără</a><a href="#telefon">3. Biletul meu</a><a href="#revanzare">4. Revânzare</a><a href="#poarta">5. Poarta</a><a href="#registru">6. Registru</a><a href="#onsale">7. On-sale 100k</a><a href="#arhitectura">8. Arhitectură</a>
+</div></nav></header>
+
+<main class="band"><div class="wrap">
+<div class="who" id="who"></div>
+
+<section data-v="cont">
+<div class="grid2">
+ <div class="card">
+  <div class="tabs2"><button class="ghost" id="tSign" aria-pressed="true">Cont nou</button><button class="ghost" id="tLogin" aria-pressed="false">Intră pe acest telefon</button></div>
+  <form id="fAuth">
+   <div id="nameRow"><label for="aName">Nume complet</label><input id="aName" autocomplete="off" placeholder="ex. Ioana Marin"></div>
+   <label for="aCnp">CNP (doar fictiv)</label><input id="aCnp" inputmode="numeric" maxlength="13" autocomplete="off" placeholder="13 cifre">
+   <label for="aPin">PIN (4–8 cifre)</label><input id="aPin" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+   <div class="err" id="aErr"></div>
+   <div class="row"><button type="button" class="ghost" id="aGen">Completează cu date fictive</button><button class="hot" type="submit" id="aGo">Creează contul</button></div>
+   <p class="note" id="aSaved"></p>
+  </form>
+ </div>
+ <div class="card"><h3>Ce se întâmplă cu CNP-ul</h3>
+  <ol class="mut" style="padding-left:18px;margin:0">
+   <li>Serverul validează formatul, cifra de control și vârsta (minim 14 ani).</li>
+   <li>Calculează <code>HMAC-SHA256(cheie_secretă, CNP)</code>. Cheia secretă e un secret al serverului, nu stă în baza de date.</li>
+   <li>Se salvează doar tokenul. CNP-ul nu se scrie nicăieri, nici în loguri.</li>
+   <li>Același CNP dă mereu același token, deci un om are un singur cont.</li>
+   <li>Telefonul generează o cheie ECDSA. Partea privată nu poate fi exportată și rămâne în browserul acestui telefon. Dacă intri de pe alt telefon, cheia veche e revocată.</li>
+  </ol>
+ </div>
+</div>
+</section>
+
+<section data-v="bilete" hidden>
+<div class="grid2">
+ <div>
+  <div class="card">
+   <h2 id="evName">Litoral Fest 2027</h2>
+   <p class="mut">Eveniment fictiv · 4 zile · maxim 4 bilete per identitate</p>
+   <div class="tiers" id="tiers"></div>
+   <label style="display:flex;gap:10px;align-items:center;font-weight:500"><input type="checkbox" id="dropFirst" checked> Simulează o rețea care pică: primul răspuns de la server se pierde, iar browserul reîncearcă cu aceeași cheie</label>
+   <div class="err" id="bErr"></div>
+  </div>
+  <div class="card"><h3>Biletele mele</h3><div class="tix" id="myTix"></div></div>
+ </div>
+ <div class="card"><h3>Ce se întâmplă în spate</h3>
+  <div class="log" id="payLog" aria-live="polite"><span class="dim">Cumpără un bilet: rezervare atomică de stoc, cheie de idempotență, plată, emitere semnată.</span></div>
+ </div>
+</div>
+</section>
+
+<section data-v="telefon" hidden>
+<div class="grid2">
+ <div class="card">
+  <h2>Biletul de pe acest telefon</h2>
+  <label for="gTicket">Bilet</label><select id="gTicket"></select>
+  <div class="phone" style="margin-top:16px"><div class="scr">
+   <div style="font-weight:700" id="qrName">Fără bilet</div>
+   <canvas id="qr" width="300" height="300" aria-label="Cod QR rotativ"></canvas>
+   <div class="mono" id="qrMeta" style="font-size:11px">—</div>
+   <div class="bar"><i id="qrBar"></i></div>
+  </div></div>
+  <details style="margin-top:12px"><summary class="mut">Codul în text (pentru test fără cameră)</summary><textarea id="qrText" readonly rows="3" style="width:100%;font:12px 'JetBrains Mono',monospace;margin-top:6px;border-radius:10px;padding:8px;background:var(--bg);color:var(--ink);border:1px solid var(--line)"></textarea></details>
+ </div>
+ <div class="card"><h3>Cum îl testezi cu două dispozitive</h3>
+  <ol style="padding-left:18px">
+   <li>Pe laptop deschizi <b>5. Poarta</b> și pornești camera.</li>
+   <li>Pe telefon îți faci cont, cumperi un bilet și deschizi <b>3. Biletul meu</b>.</li>
+   <li>Ții telefonul în fața camerei. Intrarea e acceptată o singură dată.</li>
+   <li>Fă un screenshot la QR și scanează-l după 30 de secunde: e respins.</li>
+   <li>Revinde biletul altui cont. QR-ul de pe telefonul vechi e respins, cel de pe telefonul nou trece.</li>
+  </ol>
+  <p class="note">Codul conține <code>bilet.versiune.fereastră.semnătură</code>. Semnătura ECDSA P-256 e făcută în acest browser, cu o cheie care nu poate fi exportată.</p>
+ </div>
+</div>
+</section>
+
+<section data-v="revanzare" hidden>
+<div class="grid2">
+ <div class="card">
+  <h2>Revânzare doar în platformă</h2>
+  <p class="mut">Prețul e plafonat la valoarea nominală plus 10%. Cumpărătorul își confirmă CNP-ul, iar banii lui sunt doar blocați pe card (escrow) până când biletul trece pe numele lui. Abia apoi se încasează. Codul vânzătorului e revocat instant.</p>
+  <div id="listings"></div>
+ </div>
+ <div class="card"><h3>Pune un bilet la vânzare</h3><div id="sellBox"></div>
+  <h3 style="margin-top:20px">Istoricul unui bilet</h3>
+  <div class="row"><input id="hId" placeholder="ID bilet, ex. LF27-…" style="flex:1 1 200px"><button class="ghost" id="hGo">Arată</button></div>
+  <div id="custody" class="mut" style="margin-top:10px"></div>
+ </div>
+</div>
+</section>
+
+<section data-v="poarta" hidden>
+<div class="grid2">
+ <div class="card">
+  <h2>Scanerul de la poartă</h2>
+  <div class="cam"><video id="vid" playsinline muted></video><div class="frame"></div><div class="hint" id="camHint">Camera e oprită</div></div>
+  <div class="row" style="margin-top:12px"><button class="hot" id="camGo">Pornește camera</button><button class="ghost" id="camStop">Oprește</button>
+   <select id="gate" style="width:auto"><option>Poarta 1</option><option>Poarta 2</option><option selected>Poarta 3</option></select></div>
+  <label for="manual">Sau lipește conținutul unui cod</label>
+  <div class="row"><input id="manual" style="flex:1 1 220px" placeholder="CH1.LF27-…"><button class="ghost" id="manGo">Verifică</button></div>
+  <h3 style="margin-top:18px">Atacuri de încercat</h3>
+  <div class="atk">
+   <button class="ghost" data-atk="shot">Screenshot de acum 60 s</button>
+   <button class="ghost" data-atk="ghost">Cod fantomă</button>
+   <button class="ghost" data-atk="copy">QR semnat de alt telefon</button>
+   <button class="ghost" data-atk="ok">Codul curent al acestui telefon</button>
+  </div>
+  <p class="note">Atacurile folosesc biletul ales în „Biletul meu” și sunt verificate de serverul real.</p>
+ </div>
+ <div class="card"><h3>Rezultat</h3><div id="gOut"><p class="mut">Scanează un bilet.</p></div></div>
+</div>
+</section>
+
+<section data-v="registru" hidden>
+<div class="card">
+ <h2>Registrul public de proprietate</h2>
+ <p class="mut">Un jurnal în care se poate doar adăuga: fiecare intrare conține hash-ul celei dinainte. Proprietarii apar doar ca tokenuri. Oricine îl poate descărca și verifica în propriul browser.</p>
+ <div class="row"><button id="lLoad">Descarcă și verifică</button><button class="ghost" id="lRewrite">Simulează o rescriere a istoriei (în copia locală)</button><span id="lRes"></span></div>
+ <div class="scroll" style="margin-top:14px;max-height:420px;overflow:auto"><table class="stack"><thead><tr><th>#</th><th>Ora</th><th>Tip</th><th>Bilet</th><th>Detalii</th><th>Hash</th></tr></thead><tbody id="ledger"></tbody></table></div>
+</div>
+<div class="card">
+ <h2>Ancorare publică pe Bitcoin</h2>
+ <p class="mut">Din oră în oră, serverul calculează rădăcina Merkle a registrului și o trimite la <a href="https://opentimestamps.org">OpenTimestamps</a>, care o include într-o tranzacție Bitcoin (confirmare în aproximativ 1–3 ore). Pe lanț ajunge doar un hash, fără date personale. Dacă cineva, inclusiv noi, rescrie istoria, rădăcina nu se mai potrivește.</p>
+ <div class="row"><button class="hot" id="aNow">Ancorează acum</button><span id="aRes"></span></div>
+ <div class="scroll" style="margin-top:10px"><table class="stack"><thead><tr><th>Ancoră</th><th>Ora</th><th>Intrări</th><th>Rădăcina Merkle</th><th>Dovadă</th></tr></thead><tbody id="anchors"></tbody></table></div>
+ <p class="note">Ca să verifici independent: descarci fișierul rădăcinii și dovada .ots, apoi le încarci pe opentimestamps.org.</p>
+</div>
+</section>
+
+<section data-v="onsale" hidden>
+<h2>On-sale: 100.000 de oameni în 10 minute</h2>
+<p class="mut">O simulare secundă cu secundă a cozii virtuale, a filtrării boților și a plăților care cad. Cei veniți înainte de deschidere primesc o poziție aleatorie (loterie), iar cei veniți după intră în ordinea sosirii.</p>
+<div class="card">
+ <div class="ctrl">
+  <div><label for="cH">Oameni reali <output id="oH"></output></label><input type="range" id="cH" min="20000" max="150000" step="10000" value="100000"></div>
+  <div><label for="cB">Boți (% din trafic) <output id="oB"></output></label><input type="range" id="cB" min="0" max="80" step="5" value="40"></div>
+  <div><label for="cF">Plăți eșuate <output id="oF"></output></label><input type="range" id="cF" min="0" max="30" step="1" value="8"></div>
+  <div><label for="cS">Stoc bilete <output id="oS"></output></label><input type="range" id="cS" min="10000" max="100000" step="5000" value="50000"></div>
+  <div><label for="cR">Admitere în checkout / s <output id="oR"></output></label><input type="range" id="cR" min="50" max="1000" step="50" value="250"></div>
+  <div><label style="display:flex;gap:10px;align-items:center;margin-top:30px;font-weight:500"><input type="checkbox" id="cO" checked> Procesatorul principal cade 90 s</label></div>
+ </div>
+ <div class="row" style="margin-top:14px"><button class="hot" id="simRun">Pornește on-sale-ul</button><span class="mut" id="simClock">00:00 / 10:00</span></div>
+</div>
+<div class="stats" id="simStats"></div>
+<div class="charts">
+ <div class="ch"><div class="t">Oameni în coada virtuală <span id="hq"></span></div><div class="fig" id="fq"></div></div>
+ <div class="ch"><div class="t">Bilete vândute <span id="hs"></span></div><div class="fig" id="fs"></div></div>
+ <div class="ch"><div class="t">Cereri pe secundă care ajung la servere (după coadă și CDN) <span id="ho"></span></div><div class="fig" id="fo"></div></div>
+</div>
+<p class="note">Model simplificat, cu parametri aleși de noi: 40% dintre oameni sunt deja în sala de așteptare la deschidere. Un om stă în medie 40 s în checkout și cumpără 1,8 bilete. Banda colorată marchează căderea procesatorului. Circuit breaker-ul trece pe procesatorul de rezervă după 5 s. Plățile eșuate se reîncearcă de până la 3 ori, cu aceeași cheie de idempotență. La sold out, cei rămași trec pe lista de așteptare pentru revânzare.</p>
+</section>
+
+<section data-v="arhitectura" hidden>
+<h2>Arhitectura</h2>
+<p class="mut">Ce rulează acum, live, și cum ar arăta la scară de producție.</p>
+<div class="pipe">
+ <div class="card lane hot"><h3>Acum: Cloudflare Worker</h3><ul><li>Servește aplicația și API-ul de la edge</li><li>Limitare de rată per IP la scriere, autentificare și poartă</li><li>Cron din oră în oră pentru ancorare</li></ul></div>
+ <div class="card lane hot"><h3>Acum: Durable Object + SQLite</h3><ul><li>O singură sursă de adevăr pentru stoc, bilete și registru</li><li>Scrieri serializate: imposibil de vândut peste stoc și imposibil de intrat de două ori</li></ul></div>
+ <div class="card lane"><h3>Identitate</h3><ul><li>CNP → HMAC-SHA256 cu cheie secretă; PIN cu PBKDF2</li><li>Cheie de telefon ECDSA P-256, care nu poate fi exportată</li><li>Producție: eID / ROeID sau portofelul european eIDAS 2</li></ul></div>
+ <div class="card lane sun"><h3>Plăți: Stripe</h3><ul><li>Idempotency-Key pe fiecare PaymentIntent</li><li>Revânzare cu <code>capture_method=manual</code>: autorizare (escrow), apoi încasare după transfer</li><li>Comenzile neplătite expiră în 15 min și eliberează stocul</li></ul></div>
+ <div class="card lane sun"><h3>Registru + Bitcoin</h3><ul><li>Lanț de hash-uri SHA-256, auditabil public</li><li>Rădăcina Merkle e ancorată prin OpenTimestamps</li></ul></div>
+ <div class="card lane"><h3>Poarta</h3><ul><li>Camera browserului + jsQR</li><li>Verifică 8 condiții, cu tranziție atomică valid → intrat</li><li>Producție: verificare offline cu cheia publică și sincronizare între porți</li></ul></div>
+ <div class="card lane"><h3>La 100k de oameni</h3><ul><li>Sală de așteptare statică în CDN, plus Turnstile</li><li>Tokenuri de coadă semnate, legate de contul verificat</li><li>Stoc împărțit pe Durable Objects (un shard per categorie sau per lot)</li><li>Registrul copiat asincron în Postgres pentru raportare</li></ul></div>
+</div>
+<div class="grid2" style="margin-top:22px">
+ <div class="card"><h3>GDPR și CNP</h3><ul style="padding-left:18px;margin:0">
+  <li>Folosim doar CNP-uri fictive. Se stochează doar <code>HMAC(cheie, CNP)</code>.</li>
+  <li>Scopul e limitat: prevenirea fraudei și dovada proprietății.</li>
+  <li>Legea 190/2018, art. 4: DPO, instruirea personalului, reguli de păstrare, DPIA.</li>
+  <li>Pe Bitcoin ajung doar rădăcini Merkle, deci dreptul la ștergere rămâne aplicabil.</li>
+ </ul></div>
+ <div class="card"><h3>Real vs. simulat</h3><ul style="padding-left:18px;margin:0">
+  <li><b>Real</b>: serverul, baza de date, conturile, semnăturile, stocul atomic, revânzarea, scanarea cu camera, registrul, ancorarea OpenTimestamps<span id="realStripe"></span>.</li>
+  <li><b>Simulat</b>: graficul de on-sale 100k (model) și verificarea identității cu act (în prototip e doar CNP fictiv).</li>
+ </ul></div>
+</div>
+</section>
+</div></main>
+
+<div class="modal" id="payModal" hidden><div class="card">
+ <h3 id="payTitle">Plată</h3>
+ <p class="mut" id="payDesc"></p>
+ <div id="payEl" style="margin:12px 0"></div>
+ <p class="note" id="payHint"></p>
+ <div class="err" id="payErr"></div>
+ <div class="row"><button class="ghost" id="payCancel">Renunță</button><button class="hot" id="payGo">Plătește</button></div>
+</div></div>
+
+<footer><div class="wrap">Prototip demonstrativ. Evenimentul, persoanele și CNP-urile sunt fictive. Nu introduce date reale. Plățile rulează doar în modul de test Stripe.</div></footer>
+<script src="qrcode.js"></script>
+<script src="jsqr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
