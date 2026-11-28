@@ -10,9 +10,17 @@ binding = "ASSETS"
 name = "STORE"
 class_name = "Store"
 
+[[durable_objects.bindings]]
+name = "QUEUE"
+class_name = "Queue"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Store"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Queue"]
 
 [triggers]
 crons = ["0 * * * *"]

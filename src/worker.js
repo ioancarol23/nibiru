@@ -58,10 +58,74 @@ async function stripe(env, path, params, idem, method = 'POST') {
   return j;
 }
 
+/* ---------- Coada virtuală, la edge ----------
+   join  = o singură incrementare atomică într-unul din N shard-uri (Durable Object "Queue")
+   status = calcul fără stare în Worker: poziția vine din tokenul semnat, capul cozii din configurație
+            (open_at + rate), ținută în cache 2 s per izolat. Polling-ul nu atinge nicio bază de date. */
+const QSHARDS = 8;
+const store = env => env.STORE.get(env.STORE.idFromName('main'));
+let QSEC = null, QCFG = new Map();
+async function qsecret(env) {
+  if (QSEC) return QSEC;
+  const h = await (await store(env).fetch('https://internal/api/internal/qsecret')).text();
+  return QSEC = await crypto.subtle.importKey('raw', unhex(h), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function qcfg(env, ev) {
+  const c = QCFG.get(ev);
+  if (c && now() - c.at < 2000) return c.v;
+  const r = await store(env).fetch('https://internal/api/internal/qcfg?event=' + encodeURIComponent(ev));
+  if (!r.ok) fail('Eveniment necunoscut.', 404);
+  const v = await r.json(); QCFG.set(ev, { at: now(), v }); return v;
+}
+const qhead = c => (c.on && now() >= c.open_at) ? Math.floor((now() - c.open_at) / 1000 * c.rate) : 0;
+async function qsign(env, obj) { const b = b64u(enc.encode(JSON.stringify(obj))); return b + '.' + b64u(await crypto.subtle.sign('HMAC', await qsecret(env), enc.encode(b))); }
+async function qverify(env, tok) {
+  const [b, sig] = String(tok || '').split('.');
+  if (!b || !sig) return null;
+  try { if (!await crypto.subtle.verify('HMAC', await qsecret(env), unb64u(sig), enc.encode(b))) return null; return JSON.parse(new TextDecoder().decode(unb64u(b))); } catch { return null; }
+}
+async function edge(req, env, p) {
+  const u = new URL(req.url);
+  if (p === '/api/queue/join') {
+    const b = await req.json().catch(() => ({})), ev = String(b.event || '');
+    const c = await qcfg(env, ev);
+    if (!c.on) fail('Coada nu e activă pentru acest eveniment.', 409);
+    const shard = Math.floor(Math.random() * QSHARDS);
+    const r = await env.QUEUE.get(env.QUEUE.idFromName(ev + ':' + shard)).fetch('https://q/join', { method: 'POST', headers: { 'x-ip': req.headers.get('cf-connecting-ip') || 'local', 'x-iplimit': String(c.ip_limit || 0) } });
+    if (!r.ok) return r;
+    const { n } = await r.json(), pos = (n - 1) * QSHARDS + shard, qid = rid('q_', 12);
+    const token = await qsign(env, { t: 'q', e: ev, pos, qid, iat: now() });
+    return J({ token, pos, ...(await status(env, c, { e: ev, pos, qid })) });
+  }
+  if (p === '/api/queue/status') {
+    const q = await qverify(env, u.searchParams.get('token'));
+    if (!q || q.t !== 'q') fail('Token de coadă invalid.', 401);
+    return J(await status(env, await qcfg(env, q.e), q));
+  }
+  if (p === '/api/org/queue') {
+    const ev = u.searchParams.get('event') || '', c = await qcfg(env, ev);
+    const counts = await Promise.all([...Array(QSHARDS).keys()].map(i => env.QUEUE.get(env.QUEUE.idFromName(ev + ':' + i)).fetch('https://q/count').then(r => r.json()).catch(() => ({ n: 0 }))));
+    const shards = counts.map(x => x.n), joined = shards.reduce((a, x) => a + x, 0), head = qhead(c);
+    return J({ cfg: c, joined, head, shards, waiting: Math.max(0, joined - head) });
+  }
+  return null;
+}
+async function status(env, c, q) {
+  const head = qhead(c), ahead = Math.max(0, q.pos - head + 1);
+  const out = { pos: q.pos, head, ahead, rate: c.rate, open_at: c.open_at, on: !!c.on, eta: c.rate ? Math.ceil(ahead / c.rate) : null };
+  if (c.on && now() >= c.open_at && q.pos < head) out.pass = await qsign(env, { t: 'p', e: q.e, qid: q.qid, exp: now() + 10 * 60 * 1000 });
+  return out;
+}
+
 export default {
   async fetch(req, env) {
-    const u = new URL(req.url);
-    if (u.pathname.startsWith('/api/')) return env.STORE.get(env.STORE.idFromName('main')).fetch(req);
+    const u = new URL(req.url), p = u.pathname;
+    if (p.startsWith('/api/internal')) return J({ error: 'Nu există.' }, 404);
+    if (p.startsWith('/api/queue/') || p === '/api/org/queue') {
+      try { return (await edge(req, env, p)) || J({ error: 'Nu există.' }, 404); }
+      catch (e) { return e instanceof HttpErr ? J({ error: e.message }, e.s) : J({ error: 'Eroare internă: ' + e.message }, 500); }
+    }
+    if (p.startsWith('/api/')) return store(env).fetch(req);
     return env.ASSETS.fetch(req);
   },
   async scheduled(ev, env, ctx) {
@@ -83,8 +147,44 @@ export class Store extends DurableObject {
       CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, idem TEXT UNIQUE, kind TEXT, uid TEXT, tier TEXT, tid TEXT, amount INT, status TEXT, pi TEXT, cs TEXT, ticket TEXT, created INT);
       CREATE TABLE IF NOT EXISTS stock(tier TEXT PRIMARY KEY, total INT, taken INT);
       CREATE TABLE IF NOT EXISTS anchors(i INTEGER PRIMARY KEY, t TEXT, n INT, root TEXT, digest TEXT, ots TEXT, calendar TEXT);
+      CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, name TEXT, date TEXT, venue TEXT, cap REAL, max_per INT, queue_on INT, queue_rate REAL, open_at INT, ip_limit INT, status TEXT, created TEXT);
+      CREATE TABLE IF NOT EXISTS passes(qid TEXT PRIMARY KEY, uid TEXT, at INT);
     `);
-    for (const t of EVENT.tiers) this.sql.exec('INSERT OR IGNORE INTO stock(tier,total,taken) VALUES(?,?,0)', t.id, t.total);
+    for (const [t, c] of [['stock', 'event TEXT'], ['stock', 'name TEXT'], ['stock', 'price INT'], ['stock', 'descr TEXT'], ['tickets', 'event TEXT'], ['orders', 'paid_at INT'], ['orders', 'event TEXT']])
+      try { this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch {}
+    this.sql.exec("INSERT OR IGNORE INTO events VALUES('lf27',?,?,?,?,?,0,50,0,0,'open',?)", EVENT.name, '2027-07-08', 'Litoral (fictiv)', CAP, MAX_TICKETS, iso());
+    for (const t of EVENT.tiers) {
+      this.sql.exec('INSERT OR IGNORE INTO stock(tier,total,taken) VALUES(?,?,0)', t.id, t.total);
+      this.sql.exec("UPDATE stock SET event='lf27',name=?,price=?,descr=? WHERE tier=? AND event IS NULL", t.name, t.price, t.desc, t.id);
+    }
+    this.sql.exec("UPDATE tickets SET event=(SELECT event FROM stock WHERE stock.tier=tickets.tier) WHERE event IS NULL");
+  }
+  ev(id) { return this.one('SELECT * FROM events WHERE id=?', id); }
+  events() {
+    return this.rows("SELECT * FROM events WHERE status!='hidden' ORDER BY created").map(e => ({
+      id: e.id, name: e.name, date: e.date, venue: e.venue, cap: e.cap, maxPer: e.max_per, status: e.status,
+      queue: { on: !!e.queue_on, rate: e.queue_rate, open_at: e.open_at },
+      tiers: this.rows('SELECT tier AS id,name,price,total,taken,descr AS "desc" FROM stock WHERE event=? ORDER BY price', e.id),
+    }));
+  }
+  async qkey() { return crypto.subtle.importKey('raw', unhex(await this.qsecretHex()), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']); }
+  async qsecretHex() { return hex(await crypto.subtle.sign('HMAC', (await this.keys()).pep, enc.encode('queue-v1'))); }
+  async checkPass(tok, evId, uid) {
+    const [b, sig] = String(tok || '').split('.');
+    let q = null;
+    try { if (b && sig && await crypto.subtle.verify('HMAC', await this.qkey(), unb64u(sig), enc.encode(b))) q = JSON.parse(new TextDecoder().decode(unb64u(b))); } catch {}
+    if (!q || q.t !== 'p' || q.e !== evId) fail('On-sale-ul folosește coada virtuală: intră întâi în coadă.', 428);
+    if (q.exp < now()) fail('Permisul de coadă a expirat (10 min). Reintră în coadă.', 428);
+    const used = this.one('SELECT uid FROM passes WHERE qid=?', q.qid);
+    if (used && used.uid !== uid) fail('Acest loc din coadă e deja folosit de alt cont.', 403);
+    if (!used) this.run('INSERT INTO passes VALUES(?,?,?)', q.qid, uid, now());
+  }
+  orgAuth(req) {
+    const k = this.env.ORG_KEY;
+    if (!k) fail('Panoul de organizator e doar în citire: setează secretul ORG_KEY în Cloudflare ca să poți modifica.', 403);
+    const g = req.headers.get('x-org-key') || '';
+    let d = g.length ^ k.length; for (let i = 0; i < Math.max(g.length, k.length); i++) d |= (g.charCodeAt(i) || 0) ^ (k.charCodeAt(i) || 0);
+    if (d) fail('Cheie de organizator greșită.', 401);
   }
   rows(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
   one(q, ...a) { return this.sql.exec(q, ...a).toArray()[0]; }
@@ -163,7 +263,7 @@ export class Store extends DurableObject {
     const ip = req.headers.get('cf-connecting-ip') || 'local';
     const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
     try {
-      if (m === 'GET') return J(await this.get(p, req, u));
+      if (m === 'GET') { const r = await this.get(p, req, u); return r instanceof Response ? r : J(r); }
       if (m !== 'POST') fail('Metodă nepermisă.', 405);
       this.limit(ip, 'w', 60, 10000);
       return J(await this.serial(() => this.post(p, req, body, ip)));
@@ -176,15 +276,36 @@ export class Store extends DurableObject {
   async get(p, req) {
     if (p === '/config') {
       const k = await this.keys();
-      return { mode: this.env.STRIPE_SK ? 'stripe' : 'mock', stripePk: this.env.STRIPE_PK || null, event: EVENT, stock: this.rows('SELECT * FROM stock'), platformPub: k.pub, win: WIN, maxTickets: MAX_TICKETS, cap: CAP };
+      return { mode: this.env.STRIPE_SK ? 'stripe' : 'mock', stripePk: this.env.STRIPE_PK || null, events: this.events(), platformPub: k.pub, win: WIN, orgWritable: !!this.env.ORG_KEY };
+    }
+    if (p === '/internal/qsecret') return new Response(await this.qsecretHex());
+    if (p === '/internal/qcfg') {
+      const e = this.ev(new URL(req.url).searchParams.get('event'));
+      if (!e) fail('Eveniment necunoscut.', 404);
+      return { on: !!e.queue_on, open_at: e.open_at, rate: e.queue_rate, ip_limit: e.ip_limit };
+    }
+    if (p === '/org/overview') {
+      const id = new URL(req.url).searchParams.get('event'), e = this.ev(id);
+      if (!e) fail('Eveniment necunoscut.', 404);
+      const since = now() - 60 * 60 * 1000;
+      return {
+        event: this.events().find(x => x.id === id), ipLimit: e.ip_limit,
+        sold: this.one("SELECT COUNT(*) n, COALESCE(SUM(amount),0) rev FROM orders WHERE kind='buy' AND status='paid' AND event=?", id),
+        pending: this.one("SELECT COUNT(*) n FROM orders WHERE status='pending' AND event=?", id).n,
+        resale: this.one("SELECT COUNT(*) n, COALESCE(SUM(amount),0) vol FROM orders WHERE kind='resale' AND status='paid' AND event=?", id),
+        listed: this.one("SELECT COUNT(*) n FROM tickets WHERE status IN ('listed','locked') AND event=?", id).n,
+        scanned: this.one("SELECT COUNT(*) n FROM tickets WHERE status='scanned' AND event=?", id).n,
+        perMin: this.rows("SELECT (paid_at/60000) m, COUNT(*) n FROM orders WHERE status='paid' AND event=? AND paid_at>? GROUP BY m ORDER BY m", id, since),
+        recent: this.rows("SELECT l.i,l.t,l.type,l.ticket FROM ledger l LEFT JOIN tickets t ON t.id=l.ticket WHERE t.event=? ORDER BY l.i DESC LIMIT 15", id),
+      };
     }
     if (p === '/me') {
       const us = this.auth(req);
-      return { user: this.pubUser(us), tickets: this.rows('SELECT id,tier,tname,face,version,fp,psig,status,price,scanned_at,gate FROM tickets WHERE owner=? ORDER BY created', us.id) };
+      return { user: this.pubUser(us), tickets: this.rows('SELECT t.id,t.tier,t.tname,t.face,t.version,t.fp,t.psig,t.status,t.price,t.scanned_at,t.gate,t.event,e.name AS ename,e.cap FROM tickets t LEFT JOIN events e ON e.id=t.event WHERE t.owner=? ORDER BY t.created', us.id) };
     }
     if (p === '/listings') {
       this.expire();
-      return this.rows("SELECT t.id,t.tname,t.face,t.price,t.version,t.status,u.short AS seller,u.name AS sname FROM tickets t JOIN users u ON u.id=t.owner WHERE t.status IN ('listed','locked') ORDER BY t.created")
+      return this.rows("SELECT t.id,t.tname,t.face,t.price,t.version,t.status,e.name AS ename,u.short AS seller,u.name AS sname FROM tickets t JOIN users u ON u.id=t.owner LEFT JOIN events e ON e.id=t.event WHERE t.status IN ('listed','locked') ORDER BY t.created")
         .map(r => ({ ...r, sname: r.sname.split(' ')[0] }));
     }
     let mm = p.match(/^\/tickets\/([\w-]+)\/history$/);
@@ -238,20 +359,24 @@ export class Store extends DurableObject {
       if (!/^[\w-]{8,64}$/.test(idem)) fail('Lipsește cheia de idempotență.');
       const ex = this.one('SELECT * FROM orders WHERE idem=?', idem);
       if (ex) { if (ex.uid !== us.id) fail('Cheie folosită de alt cont.', 409); return { order: ex.id, status: ex.status, pi: ex.pi, clientSecret: ex.cs, amount: ex.amount, replay: true }; }
-      const tier = EVENT.tiers.find(t => t.id === b.tier); if (!tier) fail('Categorie necunoscută.');
+      const tier = this.one('SELECT * FROM stock WHERE tier=?', String(b.tier || '')); if (!tier) fail('Categorie necunoscută.');
+      const e = this.ev(tier.event);
+      if (!e || e.status !== 'open') fail('Vânzarea nu e deschisă pentru acest eveniment.', 409);
+      if (e.queue_on) await this.checkPass(b.pass, e.id, us.id);
       this.expire();
-      if (this.heldBy(us.id) >= MAX_TICKETS) fail(`Limita e de ${MAX_TICKETS} bilete per identitate.`);
-      if (this.run('UPDATE stock SET taken=taken+1 WHERE tier=? AND taken<total', tier.id) !== 1) fail('Sold out pentru această categorie.', 409);
+      const held = this.one("SELECT (SELECT COUNT(*) FROM tickets WHERE owner=? AND event=?) + (SELECT COUNT(*) FROM orders WHERE uid=? AND status='pending' AND event=?) AS n", us.id, e.id, us.id, e.id).n;
+      if (held >= e.max_per) fail(`Limita e de ${e.max_per} bilete per identitate la acest eveniment.`);
+      if (this.run('UPDATE stock SET taken=taken+1 WHERE tier=? AND taken<total', tier.tier) !== 1) fail('Sold out pentru această categorie.', 409);
       const id = rid('ord_', 10);
       let pi = 'pi_mock_' + rid('', 14), cs = null;
       try {
         if (stripeOn) {
-          const r = await stripe(env, 'payment_intents', { amount: tier.price * 100, currency: 'ron', 'automatic_payment_methods[enabled]': 'true', 'automatic_payment_methods[allow_redirects]': 'never', 'metadata[order]': id, description: `${EVENT.name} · ${tier.name}` }, 'pi_' + idem);
+          const r = await stripe(env, 'payment_intents', { amount: tier.price * 100, currency: 'ron', 'automatic_payment_methods[enabled]': 'true', 'automatic_payment_methods[allow_redirects]': 'never', 'metadata[order]': id, description: `${e.name} · ${tier.name}` }, 'pi_' + idem);
           pi = r.id; cs = r.client_secret;
         }
-      } catch (e) { this.run('UPDATE stock SET taken=taken-1 WHERE tier=?', tier.id); throw e; }
-      this.run('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, idem, 'buy', us.id, tier.id, null, tier.price, 'pending', pi, cs, null, now());
-      return { order: id, status: 'pending', pi, clientSecret: cs, amount: tier.price, replay: false, left: this.one('SELECT total-taken AS l FROM stock WHERE tier=?', tier.id).l };
+      } catch (err) { this.run('UPDATE stock SET taken=taken-1 WHERE tier=?', tier.tier); throw err; }
+      this.run('INSERT INTO orders(id,idem,kind,uid,tier,tid,amount,status,pi,cs,ticket,created,event) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, idem, 'buy', us.id, tier.tier, null, tier.price, 'pending', pi, cs, null, now(), e.id);
+      return { order: id, status: 'pending', pi, clientSecret: cs, amount: tier.price, replay: false, left: this.one('SELECT total-taken AS l FROM stock WHERE tier=?', tier.tier).l };
     }
     let mm = p.match(/^\/orders\/([\w-]+)\/confirm$/);
     if (mm) {
@@ -260,12 +385,12 @@ export class Store extends DurableObject {
       if (o.status === 'paid') return { ticket: this.one('SELECT * FROM tickets WHERE id=?', o.ticket), replay: true };
       if (o.status !== 'pending') fail('Comanda a expirat. Stocul a fost eliberat.', 410);
       if (stripeOn) { const r = await stripe(env, 'payment_intents/' + o.pi, null, null, 'GET'); if (r.status !== 'succeeded') fail('Plata nu e confirmată încă (' + r.status + ').', 402); }
-      const tier = EVENT.tiers.find(t => t.id === o.tier);
-      const t = { id: rid('LF27-'), tier: tier.id, tname: tier.name, face: tier.price, owner: us.id, version: 1, fp: us.dev_fp };
+      const tier = this.one('SELECT * FROM stock WHERE tier=?', o.tier);
+      const t = { id: rid((tier.event || 'ev').toUpperCase().slice(0, 4) + '-'), tier: tier.tier, tname: tier.name, face: tier.price, owner: us.id, version: 1, fp: us.dev_fp };
       t.psig = await this.psign(this.tmsg(t));
-      this.run("INSERT INTO tickets(id,tier,tname,face,owner,version,fp,psig,status,created) VALUES(?,?,?,?,?,?,?,?,'valid',?)", t.id, t.tier, t.tname, t.face, t.owner, 1, t.fp, t.psig, iso());
+      this.run("INSERT INTO tickets(id,tier,tname,face,owner,version,fp,psig,status,created,event) VALUES(?,?,?,?,?,?,?,?,'valid',?,?)", t.id, t.tier, t.tname, t.face, t.owner, 1, t.fp, t.psig, iso(), tier.event);
       this.run('INSERT INTO history VALUES(?,?,?,?,?)', t.id, 1, us.id, null, iso());
-      this.run("UPDATE orders SET status='paid',ticket=? WHERE id=?", t.id, o.id);
+      this.run("UPDATE orders SET status='paid',ticket=?,paid_at=? WHERE id=?", t.id, now(), o.id);
       await this.ledger('EMITERE', t.id, { catre: us.short, v: 1, cheie: us.dev_fp, plata: o.pi });
       return { ticket: this.one('SELECT * FROM tickets WHERE id=?', t.id), replay: false };
     }
@@ -278,8 +403,8 @@ export class Store extends DurableObject {
       if (mm[2] === 'list') {
         if (t.owner !== us.id) fail('Nu e biletul tău.', 403);
         if (t.status !== 'valid') fail('Biletul nu poate fi listat acum.');
-        const price = Math.floor(+b.price), mx = Math.floor(t.face * CAP);
-        if (!(price >= 1 && price <= mx)) fail(`Prețul trebuie să fie între 1 și ${mx} RON (nominal + 10%).`);
+        const cap = this.ev(t.event)?.cap ?? CAP, price = Math.floor(+b.price), mx = Math.floor(t.face * cap);
+        if (!(price >= 1 && price <= mx)) fail(`Prețul trebuie să fie între 1 și ${mx} RON (plafonul organizatorului: ${Math.round((cap - 1) * 100)}% peste nominal).`);
         this.run("UPDATE tickets SET status='listed',price=? WHERE id=?", price, t.id);
         await this.ledger('LISTARE', t.id, { vanzator: us.short, pret: price });
         return { ok: true };
@@ -299,7 +424,7 @@ export class Store extends DurableObject {
       const cur = this.one('SELECT * FROM tickets WHERE id=?', t.id);
       if (cur.owner === us.id) fail('Nu-ți poți cumpăra propriul bilet.');
       if (cur.status !== 'listed') fail('Biletul nu mai e disponibil (cumpărat sau rezervat de altcineva).', 409);
-      if (this.heldBy(us.id) >= MAX_TICKETS) fail(`Ai deja ${MAX_TICKETS} bilete.`);
+      if (this.heldBy(us.id) >= (this.ev(cur.event)?.max_per ?? MAX_TICKETS)) fail('Ai atins limita de bilete per identitate.');
       this.run("UPDATE tickets SET status='locked',buyer=?,lock_until=? WHERE id=? AND status='listed'", us.id, now() + HOLD_MS, t.id);
       const id = rid('rs_', 10);
       let pi = 'pi_mock_' + rid('', 14), cs = null;
@@ -310,7 +435,7 @@ export class Store extends DurableObject {
           pi = r.id; cs = r.client_secret;
         }
       } catch (e) { this.run("UPDATE tickets SET status='listed',buyer=NULL,lock_until=NULL WHERE id=?", t.id); throw e; }
-      this.run('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, idem, 'resale', us.id, cur.tier, t.id, cur.price, 'pending', pi, cs, null, now());
+      this.run('INSERT INTO orders(id,idem,kind,uid,tier,tid,amount,status,pi,cs,ticket,created,event) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, idem, 'resale', us.id, cur.tier, t.id, cur.price, 'pending', pi, cs, null, now(), cur.event);
       return { order: id, status: 'pending', pi, clientSecret: cs, amount: cur.price, replay: false };
     }
     mm = p.match(/^\/resale\/([\w-]+)\/complete$/);
@@ -326,11 +451,46 @@ export class Store extends DurableObject {
       t.version += 1; t.owner = us.id; t.fp = us.dev_fp;
       this.run("UPDATE tickets SET version=?,owner=?,fp=?,psig=?,status='valid',price=NULL,buyer=NULL,lock_until=NULL WHERE id=?", t.version, t.owner, t.fp, await this.psign(this.tmsg(t)), t.id);
       this.run('INSERT INTO history VALUES(?,?,?,?,?)', t.id, t.version, us.id, o.amount, iso());
-      this.run("UPDATE orders SET status='paid' WHERE id=?", o.id);
+      this.run("UPDATE orders SET status='paid',paid_at=? WHERE id=?", now(), o.id);
       await this.ledger('TRANSFER', t.id, { de_la: seller, catre: us.short, pret: o.amount, v: t.version, plata: o.pi });
       let captured = !stripeOn;
       if (stripeOn) { try { await stripe(env, `payment_intents/${o.pi}/capture`, {}, 'cap_' + o.id); captured = true; } catch (e) { console.error('capture', e.message); } }
       return { ticket: this.one('SELECT * FROM tickets WHERE id=?', t.id), captured, replay: false };
+    }
+
+    /* ---- organizator ---- */
+    if (p === '/org/check') { this.orgAuth(req); return { ok: true }; }
+    if (p === '/org/events') {
+      this.orgAuth(req);
+      const name = String(b.name || '').trim().slice(0, 80); if (name.length < 3) fail('Numele evenimentului e prea scurt.');
+      const tiers = (Array.isArray(b.tiers) ? b.tiers : []).slice(0, 6).map(t => ({ name: String(t.name || '').trim().slice(0, 60), price: Math.floor(+t.price), total: Math.floor(+t.total) }));
+      if (!tiers.length || tiers.some(t => !t.name || !(t.price > 0 && t.price < 100000) || !(t.total > 0 && t.total <= 200000))) fail('Fiecare categorie are nume, preț (1–99.999 RON) și stoc (1–200.000).');
+      const cap = 1 + Math.max(0, Math.min(100, +b.capPct || 0)) / 100, maxPer = Math.max(1, Math.min(10, Math.floor(+b.maxPer || 4)));
+      const id = name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) + '-' + rid('', 4).toLowerCase();
+      this.run("INSERT INTO events VALUES(?,?,?,?,?,?,0,50,0,0,'open',?)", id, name, String(b.date || '').slice(0, 10), String(b.venue || '').slice(0, 80), cap, maxPer, iso());
+      tiers.forEach((t, i) => this.run('INSERT INTO stock(tier,total,taken,event,name,price,descr) VALUES(?,?,0,?,?,?,?)', id + '-' + (i + 1), t.total, id, t.name, t.price, ''));
+      await this.ledger('EVENIMENT', null, { eveniment: id, categorii: tiers.length, plafon: cap });
+      return { event: this.events().find(x => x.id === id) };
+    }
+    mm = p.match(/^\/org\/events\/([\w-]+)$/);
+    if (mm) {
+      this.orgAuth(req);
+      const e = this.ev(mm[1]); if (!e) fail('Eveniment necunoscut.', 404);
+      if (b.capPct !== undefined) this.run('UPDATE events SET cap=? WHERE id=?', 1 + Math.max(0, Math.min(100, +b.capPct)) / 100, e.id);
+      if (b.maxPer !== undefined) this.run('UPDATE events SET max_per=? WHERE id=?', Math.max(1, Math.min(10, Math.floor(+b.maxPer))), e.id);
+      if (b.ipLimit !== undefined) this.run('UPDATE events SET ip_limit=? WHERE id=?', Math.max(0, Math.min(10000, Math.floor(+b.ipLimit))), e.id);
+      if (['open', 'closed'].includes(b.status)) this.run('UPDATE events SET status=? WHERE id=?', b.status, e.id);
+      if (b.queueRate !== undefined) {
+        const r = Math.max(0.1, Math.min(10000, +b.queueRate)), cur = this.ev(e.id);
+        // capul cozii rămâne continuu: recalculăm open_at pentru noua rată
+        const head = cur.queue_on && now() >= cur.open_at ? (now() - cur.open_at) / 1000 * cur.queue_rate : 0;
+        this.run('UPDATE events SET queue_rate=?, open_at=? WHERE id=?', r, cur.queue_on && now() >= cur.open_at ? Math.round(now() - head / r * 1000) : cur.open_at, e.id);
+      }
+      if (b.queue === 'start') this.run('UPDATE events SET queue_on=1, open_at=? WHERE id=?', now() + Math.max(0, Math.min(3600, Math.floor(+b.delaySec || 0))) * 1000, e.id);
+      if (b.queue === 'off') this.run('UPDATE events SET queue_on=0 WHERE id=?', e.id);
+      const n = this.ev(e.id);
+      await this.ledger('SETARI', null, { eveniment: e.id, plafon: n.cap, max: n.max_per, coada: n.queue_on ? n.queue_rate + '/s' : 'oprită', stare: n.status });
+      return { event: this.events().find(x => x.id === e.id) };
     }
 
     /* ---- poarta ---- */
@@ -383,5 +543,25 @@ export class Store extends DurableObject {
       return { anchor: this.one('SELECT * FROM anchors WHERE i=?', i) };
     }
     fail('Nu există.', 404);
+  }
+}
+
+/* ---------- Shard de coadă: un singur contor atomic + limită per IP ---------- */
+export class Queue extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql; this.ips = new Map();
+    this.sql.exec('CREATE TABLE IF NOT EXISTS c(k TEXT PRIMARY KEY, v INT); INSERT OR IGNORE INTO c VALUES(\'n\',0);');
+  }
+  async fetch(req) {
+    const u = new URL(req.url);
+    if (u.pathname === '/count') return J({ n: this.sql.exec("SELECT v FROM c WHERE k='n'").one().v });
+    const lim = +req.headers.get('x-iplimit') || 0;
+    if (lim > 0) {
+      const ip = req.headers.get('x-ip'), t = now(), a = (this.ips.get(ip) || []).filter(x => t - x < 60000);
+      if (a.length >= lim) return J({ error: 'Prea multe intrări în coadă de la aceeași adresă. Încearcă peste un minut.' }, 429);
+      a.push(t); this.ips.set(ip, a); if (this.ips.size > 50000) this.ips.clear();
+    }
+    return J({ n: this.sql.exec("UPDATE c SET v=v+1 WHERE k='n' RETURNING v").one().v });
   }
 }

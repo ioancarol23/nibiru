@@ -1,0 +1,33 @@
+{
+ "label": "local, nu pe Cloudflare",
+ "env": "wrangler dev (un singur proces workerd) și clientul Node pe aceeași mașină cu 4 vCPU, 250 de conexiuni paralele",
+ "when": "2026-11-28T12:17:40.936Z",
+ "users": 5000,
+ "durationSec": 73.9,
+ "requests": 74322,
+ "errors": 5,
+ "errorsBy": {
+  "net": 5
+ },
+ "joinRps": 716,
+ "joinPhaseSec": 7,
+ "join": {
+  "p50": 334,
+  "p95": 452,
+  "p99": 554
+ },
+ "poll": {
+  "p50": 557,
+  "p95": 3426,
+  "p99": 3652,
+  "n": 69317
+ },
+ "admitted": 5000,
+ "dupPositions": 0,
+ "waitSec": {
+  "p50": 42,
+  "p95": 62,
+  "max": 67
+ },
+ "note": "5.000 de utilizatori virtuali intră în coadă în 7 s, apoi fiecare își verifică locul la ~2 s până la admitere, cu un ritm de admitere de 100/s. Latențele de verificare sunt dominate de mașina locală (~2.500 cereri/s pe un singur proces). Pe Cloudflare, verificarea rulează distribuit la edge, fără bază de date."
+}

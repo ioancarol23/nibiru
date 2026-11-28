@@ -23,6 +23,7 @@ Fără chei Stripe, plățile sunt simulate; restul rulează real.
 2. Settings → Variables and Secrets:
    - `STRIPE_SK` (Secret) = `sk_test_…`
    - `STRIPE_PK` (Text) = `pk_test_…`
+   - `ORG_KEY` (Secret) = o parolă lungă, pentru panoul de organizator (#organizator). Fără ea, panoul e doar în citire.
    - opțional `PEPPER` (Secret, 64 caractere hex) și `PLATFORM_JWK` (Secret, cheie privată ECDSA P-256 în format JWK). Dacă lipsesc, se generează la prima pornire și se păstrează în Durable Object.
 
 ## API
@@ -37,3 +38,14 @@ Fără chei Stripe, plățile sunt simulate; restul rulează real.
 | POST | /api/gate/scan | 8 verificări, tranziție atomică valid → intrat |
 | GET | /api/ledger, /api/anchors | registrul public și ancorele |
 | POST | /api/anchor | rădăcina Merkle → OpenTimestamps (și cron orar) |
+| POST | /api/queue/join | intrare în coadă: incrementare atomică într-un shard, întoarce un token semnat |
+| GET | /api/queue/status?token= | loc, oameni înainte, ETA; permis când e rândul tău (calculat fără bază de date) |
+| GET | /api/org/overview, /api/org/queue | cifre live pentru organizator (publice, doar citire) |
+| POST | /api/org/events, /api/org/events/:id | creare eveniment, plafon, limită per identitate, coadă (cer `x-org-key`) |
+
+## Test de încărcare
+```
+node loadtest/queue.mjs https://ADRESA.workers.dev --event lf27 --users 2000 --concurrency 200 --org-key CHEIA --rate 50
+```
+Fără dependențe (Node 18+). Pe planul gratuit Cloudflare (~100.000 de cereri pe zi) păstrează testele live mici;
+testele mari se rulează local cu `npx wrangler dev`. Ultimul rezultat publicat: `public/measured.json`.

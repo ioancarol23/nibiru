@@ -105,34 +105,66 @@ function pay({title,desc,clientSecret,escrow}){
 /* ---------- 2. Cumpără ---------- */
 const L=(cls,txt)=>{const l=$('#payLog');if(l.querySelector('.dim:only-child'))l.innerHTML='';l.insertAdjacentHTML('beforeend',`<div class="${cls}">${esc(txt)}</div>`);l.scrollTop=l.scrollHeight};
 const pill=t=>({valid:'<span class="pill ok">valid</span>',listed:'<span class="pill n">la revânzare</span>',locked:'<span class="pill n">în escrow</span>',scanned:'<span class="pill n">intrat</span>'})[t.status]||'';
+let EVSEL=null;try{EVSEL=localStorage.getItem('cheia_ev')}catch(e){}
+const curEv=()=>CFG?.events?.find(e=>e.id===EVSEL)||CFG?.events?.[0];
+const Q={};  // per eveniment: {token,st}
+try{Object.assign(Q,JSON.parse(sessionStorage.getItem('cheia_q')||'{}'))}catch(e){}
+const saveQ=()=>{try{sessionStorage.setItem('cheia_q',JSON.stringify(Q))}catch(e){}};
+const passOk=e=>!e.queue.on||!!Q[e.id]?.st?.pass;
 function renderBuy(){
-  if(!CFG)return;
-  $('#evName').textContent=CFG.event.name;
-  const left=Object.fromEntries(CFG.stock.map(s=>[s.tier,s.total-s.taken]));
-  $('#tiers').innerHTML=CFG.event.tiers.map(t=>`<div class="tier"><div style="font-weight:700">${esc(t.name)}</div><div class="mut">${esc(t.desc)}</div><div class="price">${nf(t.price)} RON</div><div class="note">${nf(left[t.id]??0)} rămase din ${nf(t.total)}</div><button class="hot" data-buy="${t.id}" style="margin-top:8px;width:100%">Cumpără</button></div>`).join('');
+  if(!CFG)return;const e=curEv();if(!e)return;EVSEL=e.id;
+  $('#evSel').innerHTML=CFG.events.map(x=>`<option value="${esc(x.id)}"${x.id===e.id?' selected':''}>${esc(x.name)}</option>`).join('');
+  $('#evName').textContent=e.name;
+  $('#evMeta').textContent=[e.date,e.venue,`maxim ${e.maxPer} bilete per identitate`,`revânzare plafonată la +${Math.round((e.cap-1)*100)}%`,e.status!=='open'?'vânzare închisă':''].filter(Boolean).join(' · ');
+  const can=passOk(e)&&e.status==='open';
+  $('#tiers').innerHTML=e.tiers.map(t=>`<div class="tier"><div style="font-weight:700">${esc(t.name)}</div><div class="mut">${esc(t.desc||'')}</div><div class="price">${nf(t.price)} RON</div><div class="note">${nf(t.total-t.taken)} rămase din ${nf(t.total)}</div><button class="hot" data-buy="${esc(t.id)}" style="margin-top:8px;width:100%"${can&&t.total>t.taken?'':' disabled'}>${t.total-t.taken>0?(can?'Cumpără':'Așteaptă coada'):'Sold out'}</button></div>`).join('');
   $$('[data-buy]').forEach(b=>b.onclick=()=>buy(b.dataset.buy));
-  $('#myTix').innerHTML=TIX.length?TIX.map(t=>`<div class="tk"><div><h3>${esc(t.tname)}</h3><div class="mono">${esc(t.id)} · v${t.version}</div><div class="note">semnat de platformă: <code>${esc(t.psig.slice(0,18))}…</code>${t.scanned_at?` · intrat ${tm(t.scanned_at)}, ${esc(t.gate)}`:''}</div></div><div>${pill(t)}</div>
+  renderQueue();
+  $('#myTix').innerHTML=TIX.length?TIX.map(t=>`<div class="tk"><div><h3>${esc(t.tname)}</h3><div class="mut" style="font-size:13px">${esc(t.ename||'')}</div><div class="mono">${esc(t.id)} · v${t.version}</div><div class="note">semnat de platformă: <code>${esc(t.psig.slice(0,18))}…</code>${t.scanned_at?` · intrat ${tm(t.scanned_at)}, ${esc(t.gate)}`:''}</div></div><div>${pill(t)}</div>
     <div class="acts"><a href="#telefon"><button class="ghost" data-show="${esc(t.id)}">Arată QR</button></a>${t.status==='valid'?`<a href="#revanzare"><button class="ghost" data-sell="${esc(t.id)}">Revinde</button></a>`:''}</div></div>`).join('')
    :`<p class="mut">${ME?'Încă nu ai bilete.':'Fă-ți întâi un cont.'}</p>`;
   $$('[data-show]').forEach(b=>b.onclick=()=>{SEL=b.dataset.show});
   $$('[data-sell]').forEach(b=>b.onclick=()=>{SELL=b.dataset.sell});
 }
+$('#evSel').onchange=()=>{EVSEL=$('#evSel').value;try{localStorage.setItem('cheia_ev',EVSEL)}catch(e){}renderBuy()};
+const mmss2=s=>`${String(Math.floor(s/60)).padStart(2,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+function renderQueue(){
+  const e=curEv(),box=$('#queueBox');
+  if(!e.queue.on){box.hidden=true;return}
+  box.hidden=false;const q=Q[e.id];
+  if(!q){box.innerHTML=`<h3>On-sale cu coadă virtuală</h3><p class="mut">Organizatorul a pornit coada. Intri o singură dată și primești un loc fix, păstrat cât timp ții tabul deschis.</p><button class="hot" id="qJoin">Intră în coadă</button><div class="err" id="qErr"></div>`;$('#qJoin').onclick=qJoin;return}
+  const st=q.st||{},opened=Date.now()>=st.open_at;
+  const pct=st.pass?100:Math.max(2,Math.min(99,100-(st.ahead/Math.max(st.ahead+st.head,1))*100));
+  box.innerHTML=st.pass?`<div class="verdict ok"><b>E rândul tău</b>Ai 10 minute să cumperi. Locul din coadă se leagă de contul tău la prima comandă.</div>`
+   :`<h3>${opened?'Ești în coadă':'Coada se deschide în curând'}</h3>
+     <div class="stats"><div class="stat"><div class="v">${nf(st.pos+1)}</div><div class="l">locul tău</div></div><div class="stat"><div class="v">${nf(st.ahead)}</div><div class="l">oameni înaintea ta</div></div><div class="stat"><div class="v">${!opened?new Date(st.open_at).toLocaleTimeString('ro-RO'):st.eta!=null?mmss2(st.eta):'—'}</div><div class="l">${opened?'timp estimat':'ora de start'}</div></div></div>
+     <div class="bar" style="height:10px"><i style="width:${pct}%"></i></div><p class="note">Ritm de admitere: ${st.rate<10?st.rate:nf(st.rate)} oameni/s. Verificarea se face la 2 s, fără să atingă baza de date.</p>`;
+}
+async function qJoin(){
+  const e=curEv();
+  try{const r=await api('/queue/join',{event:e.id});Q[e.id]={token:r.token,st:r};saveQ();renderBuy()}catch(err){const x=$('#qErr');if(x)x.textContent=err.message}
+}
+setInterval(async()=>{
+  if(location.hash!=='#bilete'||!CFG)return;const e=curEv();const q=e&&Q[e.id];
+  if(!e?.queue.on||!q||q.st?.pass)return;
+  try{q.st=await api('/queue/status?token='+encodeURIComponent(q.token));saveQ();if(q.st.pass)renderBuy();else renderQueue()}catch(err){if(err.status===401){delete Q[e.id];saveQ();renderQueue()}}
+},2000);
 let busy=false,SEL=null,SELL=null;
 async function buy(tier){
   $('#bErr').textContent='';if(!ME){location.hash='cont';return}if(busy)return;busy=true;$$('[data-buy]').forEach(b=>b.disabled=true);
   const idem=rid('idem_',14);$('#payLog').innerHTML='';
   try{
     L('',`POST /api/orders {categorie:${tier}}`);L('dim',`Idempotency-Key: ${idem}`);
-    let r=await api('/orders',{tier,idem});
+    const ev=curEv(),pass=Q[ev.id]?.st?.pass;let r=await api('/orders',{tier,idem,pass});
     if($('#dropFirst').checked){
       L('bad',`✗ răspunsul s-a pierdut pe drum (simulat). Serverul a creat deja ${r.order}, dar clientul nu știe.`);
       L('dim','reîncerc cu aceeași cheie…');await sleep(700);
-      r=await api('/orders',{tier,idem});
+      r=await api('/orders',{tier,idem,pass});
       L('ok',`✓ server: cheia există deja, aceeași comandă ${r.order}${CFG.mode==='stripe'?' și același '+r.pi:''}. Stocul a fost rezervat o singură dată.`);
     }else L('ok',`✓ stoc rezervat atomic · comanda ${r.order}`);
     if(CFG.mode==='stripe')L('dim',`Stripe PaymentIntent ${r.pi} creat cu Idempotency-Key pi_${idem}`);
     L('','→ plată…');
-    const st=await pay({title:'Plătește biletul',desc:`${CFG.event.name} · ${nf(r.amount)} RON`,clientSecret:r.clientSecret});
+    const st=await pay({title:'Plătește biletul',desc:`${ev.name} · ${nf(r.amount)} RON`,clientSecret:r.clientSecret});
     L('ok',`✓ plată: ${st}`);
     const c=await api(`/orders/${r.order}/confirm`,{});
     L('ok',`✓ bilet emis ${c.ticket.id}, semnat ECDSA de platformă și legat de cheia telefonului ${c.ticket.fp}`);
@@ -140,7 +172,7 @@ async function buy(tier){
     L('dim',`confirmare repetată → ${c2.replay?'același bilet, nimic nou emis (idempotent)':'?'}`);
     L('dim','registru: EMITERE adăugată în lanțul de hash-uri');
     SEL=c.ticket.id;
-  }catch(e){L('bad','✗ '+e.message);$('#bErr').textContent=e.message}
+  }catch(e){L('bad','✗ '+e.message);$('#bErr').textContent=e.message;if(e.status===428){delete Q[curEv().id];saveQ()}}
   busy=false;await refreshCfg();await loadMe();renderAll();
 }
 async function refreshCfg(){try{CFG=await api('/config')}catch(e){}}
@@ -181,10 +213,10 @@ async function renderResale(){
    <label for="rP">Preț (maxim <span id="rMax"></span> RON)</label><input id="rP" type="number" inputmode="numeric">
    <div class="err" id="rErr"></div><button class="hot" id="rList">Listează la revânzare</button>`:'<p class="mut">Nu ai bilete valide de listat.</p>';
   const rT=$('#rT');
-  if(rT){const upd=()=>{const t=TIX.find(x=>x.id===rT.value),mx=Math.floor(t.face*CFG.cap);$('#rMax').textContent=nf(mx);$('#rP').value=t.face};rT.onchange=upd;upd();
+  if(rT){const upd=()=>{const t=TIX.find(x=>x.id===rT.value),mx=Math.floor(t.face*(t.cap||1.1));$('#rMax').textContent=nf(mx);$('#rP').value=t.face};rT.onchange=upd;upd();
     $('#rList').onclick=async()=>{try{await api(`/tickets/${rT.value}/list`,{price:+$('#rP').value});await loadMe();renderAll()}catch(e){$('#rErr').textContent=e.message}}}
   let ls=[];try{ls=await api('/listings')}catch(e){}
-  $('#listings').innerHTML=ls.length?ls.map(t=>{const mine=ME&&t.seller===ME.short;return`<div class="tk" style="margin-bottom:12px"><div><h3>${esc(t.tname)} · ${nf(t.price)} RON</h3><div class="mono">${esc(t.id)} · v${t.version}</div><div class="note">vânzător ${esc(t.sname)} <code>${esc(t.seller)}</code></div></div><div>${t.status==='locked'?'<span class="pill n">rezervat, în escrow</span>':'<span class="pill ok">disponibil</span>'}</div>
+  $('#listings').innerHTML=ls.length?ls.map(t=>{const mine=ME&&t.seller===ME.short;return`<div class="tk" style="margin-bottom:12px"><div><h3>${esc(t.tname)} · ${nf(t.price)} RON</h3><div class="mut" style="font-size:13px">${esc(t.ename||'')}</div><div class="mono">${esc(t.id)} · v${t.version}</div><div class="note">vânzător ${esc(t.sname)} <code>${esc(t.seller)}</code></div></div><div>${t.status==='locked'?'<span class="pill n">rezervat, în escrow</span>':'<span class="pill ok">disponibil</span>'}</div>
     <div class="acts" style="display:block">${mine?`<button class="ghost" data-un="${esc(t.id)}">Retrage</button>`:t.status==='listed'?`<label for="bc${esc(t.id)}">Confirmă-ți CNP-ul (identitatea cumpărătorului)</label><input id="bc${esc(t.id)}" inputmode="numeric" maxlength="13" autocomplete="off">
     <div class="err" id="be${esc(t.id)}"></div><button class="hot" data-rb="${esc(t.id)}">Cumpără cu escrow</button>`:''}<div class="log" id="bl${esc(t.id)}" style="min-height:0;margin-top:10px;display:none"></div></div></div>`}).join('')
    :'<p class="mut">Niciun bilet la revânzare acum.</p>';
@@ -360,16 +392,77 @@ const ro=new ResizeObserver(()=>drawAll());['#fq','#fs','#fo'].forEach(f=>ro.obs
 
 
 
+/* ---------- 8. Organizator ---------- */
+let OKEY='',OEV=null;try{OKEY=sessionStorage.getItem('cheia_org')||''}catch(e){}
+async function oapi(path,body){
+  const r=await fetch('/api'+path,{method:'POST',headers:{'content-type':'application/json','x-org-key':OKEY},body:JSON.stringify(body||{})});
+  const j=await r.json().catch(()=>({error:'Răspuns invalid'}));if(!r.ok)throw new Error(j.error||r.status);return j;
+}
+function oErr(m){$('#oErr').textContent=m||''}
+$('#oKey').value=OKEY;
+$('#oKeyGo').onclick=async()=>{OKEY=$('#oKey').value.trim();try{sessionStorage.setItem('cheia_org',OKEY)}catch(e){}
+  try{await oapi('/org/check');$('#oKeyRes').innerHTML='<span class="pill ok">deblocat</span>'}catch(e){$('#oKeyRes').innerHTML=`<span class="pill bad">${esc(e.message)}</span>`}};
+$('#oEv').onchange=()=>{OEV=$('#oEv').value;oFilled=false;loadOrg()};
+let oFilled=false;
+async function loadOrg(){
+  await refreshCfg();if(!CFG)return;
+  OEV=OEV&&CFG.events.some(e=>e.id===OEV)?OEV:CFG.events[0].id;
+  $('#oEv').innerHTML=CFG.events.map(e=>`<option value="${esc(e.id)}"${e.id===OEV?' selected':''}>${esc(e.name)}</option>`).join('');
+  let ov,q;
+  try{[ov,q]=await Promise.all([api('/org/overview?event='+encodeURIComponent(OEV)),api('/org/queue?event='+encodeURIComponent(OEV))])}catch(e){oErr(e.message);return}
+  const e=ov.event,tot=e.tiers.reduce((a,t)=>a+t.total,0),taken=e.tiers.reduce((a,t)=>a+t.taken,0);
+  const st=[[nf(ov.sold.n),'bilete vândute (plătite)'],[nf(ov.sold.rev)+' RON','încasări vânzare primară'],[nf(tot-taken),'bilete rămase în stoc'],[nf(ov.pending),'comenzi în curs (stoc rezervat)'],
+    [nf(ov.resale.n),'revânzări încheiate'],[nf(ov.resale.vol)+' RON','volum revânzare'],[nf(ov.listed),'bilete la revânzare acum'],[nf(ov.scanned),'oameni intrați la poartă']];
+  $('#oStats').innerHTML=st.map(([v,l])=>`<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+  $('#oTiers').innerHTML=e.tiers.map(t=>{const p=t.total?t.taken/t.total*100:0;return`<div style="margin:8px 0"><div class="row" style="justify-content:space-between"><b>${esc(t.name)} · ${nf(t.price)} RON</b><span class="mut">${nf(t.taken)} / ${nf(t.total)}</span></div><div class="bar" style="height:10px"><i style="width:${p.toFixed(1)}%"></i></div></div>`}).join('');
+  drawPerMin(ov.perMin);
+  $('#oRecent').innerHTML=ov.recent.length?`<ul class="steps">${ov.recent.map(r=>`<li><span class="ic s">#${r.i}</span>${tm(r.t)} · <b>${esc(r.type)}</b> · <code>${esc(r.ticket||'')}</code></li>`).join('')}</ul>`:'Nicio activitate încă.';
+  const c=q.cfg,opened=c.on&&Date.now()>=c.open_at;
+  $('#oQueue').innerHTML=`<div class="stats" style="margin:0"><div class="stat"><div class="v">${c.on?(opened?'activă':'pornește '+new Date(c.open_at).toLocaleTimeString('ro-RO')):'oprită'}</div><div class="l">stare</div></div><div class="stat"><div class="v">${nf(q.joined)}</div><div class="l">intrați în coadă</div></div><div class="stat"><div class="v">${nf(Math.min(q.head,q.joined))}</div><div class="l">admiși la checkout</div></div><div class="stat"><div class="v">${nf(q.waiting)}</div><div class="l">în așteptare</div></div></div><p class="note">Ritm: ${c.rate<10?c.rate:nf(c.rate)}/s · ${q.shards.length} shard-uri: ${q.shards.map(nf).join(' · ')}</p>`;
+  if(!oFilled){$('#oRate').value=e.queue.rate;$('#oIp').value=ov.ipLimit||0;$('#oCap').value=Math.round((e.cap-1)*100);$('#oMax').value=e.maxPer;$('#oSt').value=e.status;oFilled=true}
+}
+function drawPerMin(rows){
+  const el=$('#oChart');let svg=el.querySelector('svg');if(!svg){el.innerHTML='';svg=document.createElementNS('http://www.w3.org/2000/svg','svg');el.appendChild(svg)}
+  const W=el.clientWidth,H=el.clientHeight,pl=34,pb=20,pt=8,iw=W-pl-8,ih=H-pt-pb;if(iw<=0)return;
+  const m0=Math.floor(Date.now()/60000)-59,data=[...Array(60)].map((_,i)=>rows.find(r=>r.m===m0+i)?.n||0),mx=Math.max(1,...data);
+  const bw=iw/60;let s=[0,mx].map(v=>`<line x1="${pl}" x2="${W-8}" y1="${pt+ih-v/mx*ih}" y2="${pt+ih-v/mx*ih}" stroke="var(--line)"/><text x="${pl-6}" y="${pt+ih-v/mx*ih+4}" text-anchor="end" font-size="11" fill="var(--mut)">${v}</text>`).join('');
+  s+=data.map((v,i)=>v?`<rect x="${(pl+i*bw+1).toFixed(1)}" y="${(pt+ih-v/mx*ih).toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${(v/mx*ih).toFixed(1)}" rx="2" fill="var(--sea)"><title>${new Date((m0+i)*60000).toLocaleTimeString('ro-RO',{hour:'2-digit',minute:'2-digit'})}: ${v} bilete</title></rect>`:'').join('');
+  s+=[0,30,59].map(i=>`<text x="${i===59?W-8:pl+i*bw+bw/2}" y="${H-5}" text-anchor="${i===59?'end':i?'middle':'start'}" font-size="11" fill="var(--mut)">${i===59?'acum':'-'+(59-i)+' min'}</text>`).join('');
+  svg.innerHTML=s;
+}
+$$('[data-q]').forEach(b=>b.onclick=async()=>{oErr('');const k=b.dataset.q;
+  const body=k==='start'?{queue:'start',delaySec:0,queueRate:+$('#oRate').value,ipLimit:+$('#oIp').value}:k==='start60'?{queue:'start',delaySec:60,queueRate:+$('#oRate').value,ipLimit:+$('#oIp').value}:k==='off'?{queue:'off'}:{queueRate:+$('#oRate').value,ipLimit:+$('#oIp').value};
+  try{await oapi('/org/events/'+OEV,body);oFilled=false;await loadOrg()}catch(e){oErr(e.message)}});
+$('#oSave').onclick=async()=>{oErr('');try{await oapi('/org/events/'+OEV,{capPct:+$('#oCap').value,maxPer:+$('#oMax').value,status:$('#oSt').value});oFilled=false;await loadOrg()}catch(e){oErr(e.message)}};
+const tierRow=(n='',p='',t='')=>`<div class="row nt" style="margin-top:6px"><input placeholder="Nume" value="${esc(n)}" style="flex:2 1 140px"><input type="number" placeholder="Preț" value="${esc(p)}" style="flex:1 1 80px"><input type="number" placeholder="Stoc" value="${esc(t)}" style="flex:1 1 80px"></div>`;
+$('#nTiers').innerHTML=tierRow('Acces general',249,2000)+tierRow('VIP',590,200);
+$('#nAdd').onclick=()=>$('#nTiers').insertAdjacentHTML('beforeend',tierRow());
+$('#nGo').onclick=async()=>{$('#nErr').textContent='';
+  const tiers=$$('#nTiers .nt').map(r=>{const i=r.querySelectorAll('input');return{name:i[0].value,price:+i[1].value,total:+i[2].value}}).filter(t=>t.name);
+  try{const r=await oapi('/org/events',{name:$('#nName').value,date:$('#nDate').value,venue:$('#nVenue').value,capPct:+$('#nCap').value,maxPer:+$('#nMax').value,tiers});OEV=r.event.id;oFilled=false;$('#nName').value='';await loadOrg()}catch(e){$('#nErr').textContent=e.message}};
+setInterval(()=>{if(location.hash==='#organizator'&&document.visibilityState==='visible')loadOrg()},3000);
+
+/* ---------- rezultate măsurate (load test) ---------- */
+async function renderMeasured(){
+  const box=$('#measured');let m=null;
+  try{const r=await fetch('measured.json',{cache:'no-store'});if(r.ok)m=await r.json()}catch(e){}
+  const cmd='node loadtest/queue.mjs https://ADRESA-TA.workers.dev --event lf27 --users 2000 --concurrency 200';
+  if(!m){box.innerHTML=`<h3>Test de încărcare real</h3><p class="mut">Încă nu există rezultate publicate.</p><pre><code>${esc(cmd)}</code></pre>`;return}
+  box.innerHTML=`<h3>Test de încărcare real, măsurat: ${esc(m.label)}</h3><p class="mut">${esc(m.note||'')}</p>
+   <div class="stats">${[[nf(m.users),'utilizatori virtuali'],[nf(m.joinRps)+'/s','intrări în coadă (debit)'],[m.join.p50+' / '+m.join.p95+' / '+m.join.p99+' ms','intrare: p50 / p95 / p99'],[m.poll.p50+' / '+m.poll.p95+' / '+m.poll.p99+' ms','verificare loc: p50 / p95 / p99'],[nf(m.requests),'cereri totale'],[nf(m.errors),'erori'],[nf(m.admitted),'admiși la checkout'],[m.dupPositions+'','poziții duplicate']].map(([v,l])=>`<div class="stat"><div class="v" style="font-size:20px">${esc(v)}</div><div class="l">${l}</div></div>`).join('')}</div>
+   <p class="note">Rulat: ${esc(m.when)} · ${esc(m.env)}. Rulează-l și tu: <code>${esc(cmd)}</code></p>`;
+}
+
 /* ---------- router ---------- */
 function renderAll(){renderWho();renderBuy();renderPhone();if(location.hash==='#revanzare')renderResale()}
 async function route(){
   const v=(location.hash||'#cont').slice(1),ok=$$('section[data-v]').some(s=>s.dataset.v===v)?v:'cont';
   $$('section[data-v]').forEach(s=>s.hidden=s.dataset.v!==ok);
   $$('#tabs a').forEach(a=>{if(a.getAttribute('href')==='#'+ok)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
-  $('#who').style.display=['onsale','arhitectura','registru'].includes(ok)?'none':'';
+  $('#who').style.display=['onsale','arhitectura','registru','organizator'].includes(ok)?'none':'';
   if(ok!=='poarta'&&stream)stopCam();
   if(['bilete','telefon','revanzare'].includes(ok)){await loadMe();renderAll()}
-  if(ok==='revanzare')renderResale();if(ok==='registru')loadLedger();if(ok==='onsale')drawAll();
+  if(ok==='revanzare')renderResale();if(ok==='registru')loadLedger();if(ok==='onsale'){drawAll();renderMeasured()}if(ok==='organizator'){oFilled=false;loadOrg()}
 }
 window.addEventListener('hashchange',route);
 setInterval(()=>{if(location.hash==='#revanzare'&&document.visibilityState==='visible'&&$('#payModal').hidden&&!document.activeElement?.matches('input'))renderResale()},8000);

@@ -19,6 +19,7 @@
 .cam .frame{position:absolute;inset:18%;border:3px solid var(--sun);border-radius:18px;box-shadow:0 0 0 999px #0006}
 .cam .hint{position:absolute;inset:0;display:grid;place-items:center;color:#cfe;text-align:center;padding:20px}
 .cam .hint[hidden]{display:none}
+#oStats .v{font-size:clamp(18px,2vw,24px)}
 .big-qr{width:min(340px,100%);margin:0 auto}
 </style>
 </head>
@@ -30,7 +31,7 @@
   <p>Fiecare bilet e semnat de platformă și legat de o identitate verificată și de cheia unui singur telefon. Revânzarea se face doar în platformă, cu CNP-ul cumpărătorului și bani în escrow. La poartă, camera scanează un QR care se rotește la 10 secunde.</p>
 </div>
 <nav class="rail" aria-label="Secțiuni"><div class="wrap" id="tabs">
-  <a href="#cont">1. Cont</a><a href="#bilete">2. Cumpără</a><a href="#telefon">3. Biletul meu</a><a href="#revanzare">4. Revânzare</a><a href="#poarta">5. Poarta</a><a href="#registru">6. Registru</a><a href="#onsale">7. On-sale 100k</a><a href="#arhitectura">8. Arhitectură</a>
+  <a href="#cont">1. Cont</a><a href="#bilete">2. Cumpără</a><a href="#telefon">3. Biletul meu</a><a href="#revanzare">4. Revânzare</a><a href="#poarta">5. Poarta</a><a href="#registru">6. Registru</a><a href="#onsale">7. On-sale 100k</a><a href="#organizator">8. Organizator</a><a href="#arhitectura">9. Arhitectură</a>
 </div></nav></header>
 
 <main class="band"><div class="wrap">
@@ -65,8 +66,10 @@
 <div class="grid2">
  <div>
   <div class="card">
-   <h2 id="evName">Litoral Fest 2027</h2>
-   <p class="mut">Eveniment fictiv · 4 zile · maxim 4 bilete per identitate</p>
+   <label for="evSel" style="margin-top:0">Eveniment</label><select id="evSel"></select>
+   <h2 id="evName" style="margin-top:14px">…</h2>
+   <p class="mut" id="evMeta"></p>
+   <div class="card" id="queueBox" hidden style="background:var(--bg);margin:0 0 14px"></div>
    <div class="tiers" id="tiers"></div>
    <label style="display:flex;gap:10px;align-items:center;font-weight:500"><input type="checkbox" id="dropFirst" checked> Simulează o rețea care pică: primul răspuns de la server se pierde, iar browserul reîncearcă cu aceeași cheie</label>
    <div class="err" id="bErr"></div>
@@ -178,7 +181,45 @@
  <div class="ch"><div class="t">Bilete vândute <span id="hs"></span></div><div class="fig" id="fs"></div></div>
  <div class="ch"><div class="t">Cereri pe secundă care ajung la servere (după coadă și CDN) <span id="ho"></span></div><div class="fig" id="fo"></div></div>
 </div>
+<div class="card" id="measured" style="margin-top:16px"></div>
 <p class="note">Model simplificat, cu parametri aleși de noi: 40% dintre oameni sunt deja în sala de așteptare la deschidere. Un om stă în medie 40 s în checkout și cumpără 1,8 bilete. Banda colorată marchează căderea procesatorului. Circuit breaker-ul trece pe procesatorul de rezervă după 5 s. Plățile eșuate se reîncearcă de până la 3 ori, cu aceeași cheie de idempotență. La sold out, cei rămași trec pe lista de așteptare pentru revânzare.</p>
+</section>
+
+<section data-v="organizator" hidden>
+<h2>Panoul organizatorului</h2>
+<p class="mut">Oricine poate vedea cifrele live. Modificările cer cheia de organizator (secretul <code>ORG_KEY</code> din Cloudflare).</p>
+<div class="card">
+ <div class="row"><select id="oEv" style="flex:1 1 220px"></select><input id="oKey" type="password" placeholder="Cheia de organizator" style="flex:1 1 200px" autocomplete="off"><button class="ghost" id="oKeyGo">Deblochează</button><span id="oKeyRes" class="mut"></span></div>
+</div>
+<div class="stats" id="oStats"></div>
+<div class="grid2">
+ <div>
+  <div class="card"><h3>Stoc pe categorii</h3><div id="oTiers"></div></div>
+  <div class="card"><h3>Bilete vândute pe minut, ultima oră</h3><div class="fig" id="oChart" style="height:180px"></div></div>
+  <div class="card"><h3>Activitate recentă</h3><div id="oRecent" class="mut"></div></div>
+ </div>
+ <div>
+  <div class="card"><h3>Coada virtuală</h3><div id="oQueue" class="mut">…</div>
+   <div class="row" style="margin-top:10px"><label for="oRate" style="margin:0">Admitere / s</label><input id="oRate" type="number" min="0.1" step="0.1" style="width:110px"><label for="oIp" style="margin:0">Limită intrări / IP / min (0 = fără)</label><input id="oIp" type="number" min="0" style="width:100px"></div>
+   <div class="row" style="margin-top:10px"><button class="hot" data-q="start">Pornește coada acum</button><button class="ghost" data-q="start60">Pornește peste 60 s</button><button class="ghost" data-q="rate">Aplică ritmul</button><button class="ghost" data-q="off">Oprește coada</button></div>
+  </div>
+  <div class="card"><h3>Reguli</h3>
+   <div class="row"><div style="flex:1 1 140px"><label for="oCap">Plafon revânzare (% peste nominal)</label><input id="oCap" type="number" min="0" max="100"></div><div style="flex:1 1 140px"><label for="oMax">Bilete per identitate</label><input id="oMax" type="number" min="1" max="10"></div><div style="flex:1 1 140px"><label for="oSt">Vânzare</label><select id="oSt"><option value="open">deschisă</option><option value="closed">închisă</option></select></div></div>
+   <button class="hot" id="oSave" style="margin-top:10px">Salvează regulile</button>
+  </div>
+  <div class="card"><h3>Eveniment nou</h3>
+   <label for="nName">Nume</label><input id="nName" placeholder="ex. Concert de iarnă (fictiv)">
+   <div class="row"><div style="flex:1 1 140px"><label for="nDate">Data</label><input id="nDate" type="date"></div><div style="flex:2 1 200px"><label for="nVenue">Locație</label><input id="nVenue"></div></div>
+   <div class="row"><div style="flex:1 1 140px"><label for="nCap">Plafon revânzare %</label><input id="nCap" type="number" value="10"></div><div style="flex:1 1 140px"><label for="nMax">Bilete per identitate</label><input id="nMax" type="number" value="4"></div></div>
+   <label>Categorii (nume · preț RON · stoc)</label>
+   <div id="nTiers"></div>
+   <button class="ghost" id="nAdd" type="button" style="margin-top:8px">+ categorie</button>
+   <div class="err" id="nErr"></div>
+   <button class="hot" id="nGo">Creează evenimentul</button>
+  </div>
+  <div class="err" id="oErr"></div>
+ </div>
+</div>
 </section>
 
 <section data-v="arhitectura" hidden>
@@ -191,7 +232,8 @@
  <div class="card lane sun"><h3>Plăți: Stripe</h3><ul><li>Idempotency-Key pe fiecare PaymentIntent</li><li>Revânzare cu <code>capture_method=manual</code>: autorizare (escrow), apoi încasare după transfer</li><li>Comenzile neplătite expiră în 15 min și eliberează stocul</li></ul></div>
  <div class="card lane sun"><h3>Registru + Bitcoin</h3><ul><li>Lanț de hash-uri SHA-256, auditabil public</li><li>Rădăcina Merkle e ancorată prin OpenTimestamps</li></ul></div>
  <div class="card lane"><h3>Poarta</h3><ul><li>Camera browserului + jsQR</li><li>Verifică 8 condiții, cu tranziție atomică valid → intrat</li><li>Producție: verificare offline cu cheia publică și sincronizare între porți</li></ul></div>
- <div class="card lane"><h3>La 100k de oameni</h3><ul><li>Sală de așteptare statică în CDN, plus Turnstile</li><li>Tokenuri de coadă semnate, legate de contul verificat</li><li>Stoc împărțit pe Durable Objects (un shard per categorie sau per lot)</li><li>Registrul copiat asincron în Postgres pentru raportare</li></ul></div>
+ <div class="card lane hot"><h3>Acum: coada virtuală</h3><ul><li>Intrarea în coadă înseamnă o incrementare atomică într-unul din 8 shard-uri (Durable Objects)</li><li>Locul e într-un token semnat HMAC. Verificarea se calculează în Worker, fără bază de date</li><li>Permis de 10 min, legat de un singur cont la prima comandă</li><li>Ritm și limită per IP setate live de organizator</li></ul></div>
+ <div class="card lane"><h3>Următorul pas la 100k</h3><ul><li>Turnstile la intrarea în coadă</li><li>Loterie pentru cei sosiți înainte de start</li><li>Stoc împărțit pe mai multe Durable Objects (pe categorie sau pe lot)</li><li>Registrul copiat asincron în Postgres pentru raportare</li></ul></div>
 </div>
 <div class="grid2" style="margin-top:22px">
  <div class="card"><h3>GDPR și CNP</h3><ul style="padding-left:18px;margin:0">
@@ -202,6 +244,7 @@
  </ul></div>
  <div class="card"><h3>Real vs. simulat</h3><ul style="padding-left:18px;margin:0">
   <li><b>Real</b>: serverul, baza de date, conturile, semnăturile, stocul atomic, revânzarea, scanarea cu camera, registrul, ancorarea OpenTimestamps<span id="realStripe"></span>.</li>
+  <li><b>Real și măsurat</b>: coada virtuală, testată cu scriptul <code>loadtest/queue.mjs</code>. Rezultatele sunt în pagina On-sale.</li>
   <li><b>Simulat</b>: graficul de on-sale 100k (model) și verificarea identității cu act (în prototip e doar CNP fictiv).</li>
  </ul></div>
 </div>
